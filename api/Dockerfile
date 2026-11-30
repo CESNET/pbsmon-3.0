@@ -48,7 +48,7 @@ ENV NODE_ENV=production
 # PbsCollectionService); Node's default old-space heap ceiling (~1.9GB) is
 # too low for that, so raise it. Override via the NODE_OPTIONS env var if a
 # deployment needs more.
-ENV NODE_OPTIONS="--max-old-space-size=4096"
+ENV NODE_OPTIONS="--max-old-space-size=8192"
 
 # Start the application
 CMD ["node", "dist/main"]
