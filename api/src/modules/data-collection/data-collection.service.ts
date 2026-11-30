@@ -11,6 +11,11 @@ export { PerunData, EtcGroupEntry, StorageSpaces, UserStorageQuota };
 export class DataCollectionService implements OnModuleInit {
   private readonly logger = new Logger(DataCollectionService.name);
 
+  // Set while a PBS collection is running, so a cron tick that fires before
+  // the previous run finished (e.g. a very large jobs.json) is skipped instead
+  // of loading a second full copy of the jobs into memory.
+  private pbsCollecting = false;
+
   constructor(
     private readonly perunCollectionService: PerunCollectionService,
     private readonly prometheusCollectionService: PrometheusCollectionService,
@@ -63,7 +68,18 @@ export class DataCollectionService implements OnModuleInit {
   }
 
   async collectPbs(): Promise<void> {
-    await this.pbsCollectionService.collect();
+    if (this.pbsCollecting) {
+      this.logger.warn(
+        'Previous PBS collection still running, skipping this run',
+      );
+      return;
+    }
+    this.pbsCollecting = true;
+    try {
+      await this.pbsCollectionService.collect();
+    } finally {
+      this.pbsCollecting = false;
+    }
   }
 
   getPerunData(): PerunData | null {
