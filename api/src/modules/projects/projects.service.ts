@@ -210,6 +210,7 @@ export class ProjectsService {
     response: PrometheusResponse,
   ): Promise<ProjectDTO[]> {
     const projects: ProjectDTO[] = [];
+    const seenProjectIds = new Set<string>();
     const reservedResourcesMap = await this.calculateReservedResources();
 
     if (response.data?.result) {
@@ -222,7 +223,11 @@ export class ProjectsService {
           continue;
         }
 
-        if (projectId && projectName) {
+        // The same project can come back as several series that differ only
+        // in scrape labels (instance, pod, ...), e.g. while the exporter is
+        // restarting - keep only the first one.
+        if (projectId && projectName && !seenProjectIds.has(projectId)) {
+          seenProjectIds.add(projectId);
           const enabled = item.metric?.enabled === 'true';
           const timestamp = item.value?.[0];
           const createdAt = timestamp
@@ -275,9 +280,17 @@ export class ProjectsService {
       ] as PrometheusResponse;
 
       if (serversResponse?.data?.result) {
+        // Skip duplicate series of the same server (see parseProjectsFromResponse)
+        const seenServerIds = new Set<string>();
         for (const item of serversResponse.data.result) {
           const projectId = item.metric?.project_id;
           if (!projectId) continue;
+
+          const serverId = item.metric?.server_id;
+          if (serverId) {
+            if (seenServerIds.has(serverId)) continue;
+            seenServerIds.add(serverId);
+          }
 
           const flavorName = item.metric?.flavor_name || '';
           // Parse flavor name to extract resources (e.g., "a3.16core-120ram-nvidia-l40s")
@@ -447,6 +460,7 @@ export class ProjectsService {
 
       // Filter servers by project_id from cached data
       if (serversResponse?.data?.result) {
+        const seenServerIds = new Set<string>();
         for (const item of serversResponse.data.result) {
           const serverProjectId = item.metric?.project_id;
           if (serverProjectId !== projectId) continue;
@@ -455,7 +469,8 @@ export class ProjectsService {
           const serverName = item.metric?.server_name;
           const flavorName = item.metric?.flavor_name || '';
 
-          if (serverId && serverName) {
+          if (serverId && serverName && !seenServerIds.has(serverId)) {
+            seenServerIds.add(serverId);
             const vcpus = this.parseVcpusFromFlavor(flavorName);
             const memoryGb = this.parseMemoryFromFlavor(flavorName);
 
