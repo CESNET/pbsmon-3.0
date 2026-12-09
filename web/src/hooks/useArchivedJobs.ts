@@ -29,9 +29,9 @@ export type ArchivedJobsFilter = {
   startedTo: string;
 };
 
-export type ArchivedRangePreset = "24h" | "48h" | "week" | "month";
+export type ArchivedRangePreset = "24h" | "48h" | "week" | "month" | "year";
 
-type ArchivedJobsResponse = {
+export type ArchivedJobsResponse = {
   data: ArchivedJobsListDTO;
   meta?: MetaDto;
 };
@@ -44,6 +44,8 @@ interface UseArchivedJobsParams {
   lastCount?: number;
   range?: ArchivedRangePreset | null;
   search?: string;
+  // "exactJobOrUser" matches the exact job ID or the exact username
+  searchMode?: "substring" | "exactJobOrUser";
   username?: string;
   filter?: Partial<ArchivedJobsFilter>;
   enabled?: boolean;
@@ -67,6 +69,7 @@ export function useArchivedJobs(params: UseArchivedJobsParams = {}) {
     lastCount,
     range,
     search,
+    searchMode,
     username,
     filter,
     enabled = true,
@@ -82,6 +85,7 @@ export function useArchivedJobs(params: UseArchivedJobsParams = {}) {
       lastCount,
       range,
       search,
+      searchMode,
       username,
       filter,
     ],
@@ -95,6 +99,7 @@ export function useArchivedJobs(params: UseArchivedJobsParams = {}) {
           lastCount,
           range: range ?? undefined,
           search,
+          searchMode,
           username,
           ...filter,
           cpusFrom: toNumber(filter?.cpusFrom),

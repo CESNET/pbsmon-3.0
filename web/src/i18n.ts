@@ -270,6 +270,11 @@ i18n.use(initReactI18next).init({
         },
         jobsArchive: {
           showJobs: "Show archived jobs",
+          searchAlso: "Search also in archive",
+          searchAlsoHint: "Also search archived jobs by the exact job ID or the exact username",
+          searchRange: "Archive search range",
+          searchRangeYear: "Last year",
+          searchRangeAll: "Whole archive (slow)",
           filter: {
             title: "Archived Jobs Filter",
             range: "Range",
@@ -278,6 +283,7 @@ i18n.use(initReactI18next).init({
               "48h": "Last 48 hours",
               week: "Last week",
               month: "Last month",
+              year: "Last year",
             },
             from: "From",
             to: "To",
@@ -939,6 +945,11 @@ i18n.use(initReactI18next).init({
         },
         jobsArchive: {
           showJobs: "Zobrazit archivované úlohy",
+          searchAlso: "Hledat i v archivu",
+          searchAlsoHint: "Hledat i v archivovaných úlohách podle přesného ID úlohy nebo přesného uživatelského jména",
+          searchRange: "Rozsah hledání v archivu",
+          searchRangeYear: "Poslední rok",
+          searchRangeAll: "Celý archiv (pomalé)",
           filter: {
             title: "Filtr archivu úloh",
             range: "Rozsah",
@@ -947,6 +958,7 @@ i18n.use(initReactI18next).init({
               "48h": "Posledních 48 hodin",
               week: "Poslední týden",
               month: "Poslední měsíc",
+              year: "Poslední rok",
             },
             from: "Od",
             to: "Do",

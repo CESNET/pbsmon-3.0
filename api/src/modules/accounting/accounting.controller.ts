@@ -23,6 +23,7 @@ import { MetaDto } from '@/common/dto/meta.dto';
 import {
   AccountingService,
   ArchivedJobsRange,
+  ArchivedJobsSearchMode,
 } from './accounting.service';
 import { UserInfoDTO } from './dto/user-info.dto';
 import { OutageRecordDTO } from './dto/outage-record.dto';
@@ -255,12 +256,19 @@ export class AccountingController {
   })
   @ApiQuery({ name: 'order', required: false, enum: ['asc', 'desc'], description: 'Sort direction. Default: desc' })
   @ApiQuery({ name: 'lastCount', required: false, type: Number, description: 'Limit to the N most recent records' })
-  @ApiQuery({ name: 'range', required: false, enum: ['24h', '48h', 'week', 'month'], description: 'Limit to records from the last 24 hours, week or month' })
+  @ApiQuery({ name: 'range', required: false, enum: ['24h', '48h', 'week', 'month', 'year'], description: 'Limit to records from the last 24 hours, 48 hours, week, month or year' })
   @ApiQuery({
     name: 'search',
     required: false,
     type: String,
     description: 'Search query (case-insensitive substring match in username, job ID, name, queue and PBS server)',
+  })
+  @ApiQuery({
+    name: 'searchMode',
+    required: false,
+    enum: ['substring', 'exactJobOrUser'],
+    description:
+      'How the search query is matched: substring (default) - case-insensitive substring of username, job ID, name, queue or PBS server; exactJobOrUser - exact job ID or exact username',
   })
   @ApiQuery({ name: 'username', required: false, type: String, description: 'Job owner (admin only, ignored for other users)' })
   @ApiQuery({ name: 'job', required: false, type: String, description: 'Job ID' })
@@ -291,6 +299,7 @@ export class AccountingController {
     @Query('lastCount') lastCount?: string,
     @Query('range') range?: string,
     @Query('search') search?: string,
+    @Query('searchMode') searchMode?: string,
     @Query('username') username?: string,
     @Query('job') job?: string,
     @Query('name') name?: string,
@@ -311,8 +320,11 @@ export class AccountingController {
     @Query('startedFrom') startedFrom?: string,
     @Query('startedTo') startedTo?: string,
   ): Promise<ApiResponseDto<ArchivedJobsListDTO, MetaDto>> {
-    if (range && !['24h', '48h', 'week', 'month'].includes(range)) {
+    if (range && !['24h', '48h', 'week', 'month', 'year'].includes(range)) {
       throw new BadRequestException(`Invalid range '${range}'`);
+    }
+    if (searchMode && !['substring', 'exactJobOrUser'].includes(searchMode)) {
+      throw new BadRequestException(`Invalid searchMode '${searchMode}'`);
     }
 
     // Non-admin users can only see their own jobs
@@ -333,6 +345,7 @@ export class AccountingController {
       lastCount: this.parsePositiveInt(lastCount, 'lastCount'),
       range: (range as ArchivedJobsRange) || undefined,
       search: search || undefined,
+      searchMode: (searchMode as ArchivedJobsSearchMode) || undefined,
       username: owner,
       job: job || undefined,
       name: name || undefined,

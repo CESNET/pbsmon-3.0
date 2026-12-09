@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { useJobs, type JobsListResponse } from "@/hooks/useJobs";
 import { useJobsSummary } from "@/hooks/useJobsSummary";
-import { useCurrentUser } from "@/hooks/useCurrentUser";
+import { useCurrentUser, USER_ROLE } from "@/hooks/useCurrentUser";
+import { Icon } from "@iconify/react";
 import { JobsSearchBar } from "@/components/jobs/JobsSearchBar";
 import { JobsTable } from "@/components/jobs/JobsTable";
 import { WaitingJobsTable } from "@/components/jobs/WaitingJobsTable";
@@ -14,7 +15,13 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useJobsPageSize } from "@/hooks/useJobsPageSize";
 import { useShowArchivedJobs } from "@/hooks/useShowArchivedJobs";
 import { ArchivedJobsFilterSection, EMPTY_ARCHIVE_FILTER } from "@/components/jobs/ArchivedJobsFilterSection";
-import { useArchivedJobs, type ArchivedJobsFilter, type ArchivedRangePreset } from "@/hooks/useArchivedJobs";
+import {
+  useArchivedJobs,
+  type ArchivedJob,
+  type ArchivedJobsFilter,
+  type ArchivedJobsResponse,
+  type ArchivedRangePreset,
+} from "@/hooks/useArchivedJobs";
 import type { JobFilterableState } from "@/components/jobs/JobsFilterableHeader";
 import type { JobListDTO } from "@/lib/generated-api";
 
@@ -75,6 +82,117 @@ function mergeSortedJobs(
   return merged;
 }
 
+// Maps an archived job to the JobListDTO format used by the live job tables
+function archivedToJobListDTO(job: ArchivedJob): JobListDTO {
+  return {
+    id: job.id,
+    name: job.name,
+    state: "Archived",
+    stateName: "archived",
+    stateColor: "bg-amber-100 text-amber-800",
+    owner: job.username ?? "",
+    username: job.username ?? "",
+    queue: job.queue,
+    server: job.pbsServer,
+    node: null,
+    cpuReserved: job.cpus,
+    gpuReserved: job.gpuReserved ?? 0,
+    // Archive reports bytes, live jobs use fractional GB
+    memoryReserved: job.memoryReserved != null ? job.memoryReserved / (1024 * 1024 * 1024) : 0,
+    memoryUsed: job.memoryUsed != null ? job.memoryUsed / (1024 * 1024 * 1024) : null,
+    memoryUsagePercent: job.memoryUsed != null && job.memoryReserved
+      ? Math.min(100, Math.round((job.memoryUsed / job.memoryReserved ) * 100))
+      : null,
+    gpuUsagePercent: job.gpupercent,
+    gpuUsagePercentPerGpu: job.gpupercent != null && job.gpuReserved
+      ? Math.round( job.gpupercent / ( job.gpuReserved > 0 ?  job.gpuReserved : 1))
+      : null,
+    runtime: job.runtime ?? 0,
+    walltimeReserved: job.walltime ?? 0,
+    cpuUsagePercent: job.cpupercent != null ? Math.round(job.cpupercent) : null,
+    cpuUsagePercentPerCpu: job.cpupercent != null && job.cpus
+      ? Math.round(job.cpupercent / job.cpus)
+      : null,
+    createdAt: job.createdAt ?? 0,
+    exitCode: job.exitStatus,
+    cpuTimeUsed: null,
+    gpuTimeUsed: null,
+    estimStartTime: null,
+    completedBy: null,
+    comment: null,
+    is_dependent: false, // Archived jobs don't have dependency info
+    canSeeOwner: true,
+  };
+}
+
+interface MergeLiveAndArchivedParams {
+  live: JobsListResponse | undefined;
+  archived: ArchivedJobsResponse | undefined;
+  // Archived data finished loading without an error
+  archivedReady: boolean;
+  stateFilter: JobFilterableState;
+  sort: SortColumn;
+  order: "asc" | "desc";
+  page: number;
+  pageSize: number;
+  // Build the result even without live data (archived-only mode)
+  withoutLive?: boolean;
+}
+
+// Merges live jobs with archived jobs into one page. Both sources must be
+// fetched from their first item up to page * pageSize items.
+function mergeLiveAndArchived({
+  live,
+  archived,
+  archivedReady,
+  stateFilter,
+  sort,
+  order,
+  page,
+  pageSize,
+  withoutLive = false,
+}: MergeLiveAndArchivedParams): JobsListResponse | undefined {
+  if (!live && !withoutLive) return undefined;
+
+  const archivedJobs: JobListDTO[] =
+    archivedReady && archived?.data?.jobs
+      && (stateFilter === "all" || stateFilter === "Archived")
+      ? archived.data.jobs.map(archivedToJobListDTO)
+      : [];
+
+  // A job can be both live and archived - prefer the live one
+  const liveJobIds = new Set(live?.data?.jobs?.map((job) => job.id) ?? []);
+  const uniqueArchivedJobs = archivedJobs.filter((job) => !liveJobIds.has(job.id));
+  // Only duplicates within the fetched windows are known, the rest can't be detected
+  const duplicateJobsCount = archivedJobs.length - uniqueArchivedJobs.length;
+
+  return {
+    meta: {
+      ...live?.meta,
+      totalCount:
+        (live?.meta?.totalCount ?? 0) +
+        (archivedJobs.length > 0
+          ? (archived?.meta?.totalCount ?? 0) - duplicateJobsCount
+          : 0),
+      filterableStates: {
+        ...live?.meta?.filterableStates,
+        ...(archivedReady && archived?.data?.jobs?.length
+          ? { Archived: "archived" }
+          : {}),
+      },
+    },
+    data: {
+      ...live?.data,
+      jobs: mergeSortedJobs(
+        live?.data?.jobs ?? [],
+        uniqueArchivedJobs,
+        sort,
+        order
+      ).slice((page - 1) * pageSize, page * pageSize),
+    },
+  };
+}
+
 type WaitingSortColumn =
   | "id"
   | "name"
@@ -127,6 +245,8 @@ export function JobsPage() {
   const [allJobsOrder, setAllJobsOrder] = useState<"asc" | "desc">("desc");
   const [allJobsSearch, setAllJobsSearch] = useState("");
   const [allStateFilter, setAllStateFilter] = useState<JobFilterableState>("all");
+  const [allSearchArchive, setAllSearchArchive] = useState(false);
+  const [allArchiveWholeDb, setAllArchiveWholeDb] = useState(false);
 
   // Waiting Jobs tab state
   const [waitingJobsPage, setWaitingJobsPage] = useState(1);
@@ -157,6 +277,13 @@ export function JobsPage() {
 
   const { data: currentUser } = useCurrentUser();
   const currentUsername = currentUser?.username?.split("@")[0] || "";
+  const isAdmin = currentUser?.role === USER_ROLE.ADMIN;
+
+  // All Jobs archive search (admins only) - takes effect once a search term is entered
+  const allJobsSearchTerm = allJobsSearch.trim();
+  const allArchiveSearchActive = isAdmin && allSearchArchive && !!allJobsSearchTerm;
+  // Same as for My Jobs: merged list is built from the first page * pageSize items of both
+  const allMergedFetchLimit = allJobsPage * jobsPageSize;
 
   // Fetch all jobs
   const {
@@ -164,8 +291,8 @@ export function JobsPage() {
     isLoading: allJobsLoading,
     error: allJobsError,
   } = useJobs({
-    page: allJobsPage,
-    limit: jobsPageSize,
+    page: allArchiveSearchActive ? 1 : allJobsPage,
+    limit: allArchiveSearchActive ? allMergedFetchLimit : jobsPageSize,
     sort: allJobsSort,
     order: allJobsOrder,
     search: allJobsSearch.trim() || undefined,
@@ -236,87 +363,52 @@ export function JobsPage() {
     enabled: showArchivedJobs && !!currentUsername,
   });
 
-
-  // My jobs merged with archived jobs, mapped to the JobListDTO format
-  const archivedJobs: JobListDTO[] =
-    !archivedIsLoading && !archivedError && archivedData?.data?.jobs
-      && (myStateFilter === "all" || myStateFilter === "Archived")
-      ? archivedData.data.jobs.map((job) => ({
-          id: job.id,
-          name: job.name,
-          state: "Archived",
-          stateName: "archived",
-          stateColor: "bg-amber-100 text-amber-800",
-          owner: job.username ?? "",
-          username: job.username ?? "",
-          queue: job.queue,
-          server: job.pbsServer,
-          node: null,
-          cpuReserved: job.cpus,
-          gpuReserved: job.gpuReserved ?? 0,
-          // Archive reports bytes, live jobs use fractional GB
-          memoryReserved: job.memoryReserved != null ? job.memoryReserved / (1024 * 1024 * 1024) : 0,
-          memoryUsed: job.memoryUsed != null ? job.memoryUsed / (1024 * 1024 * 1024) : null,
-          memoryUsagePercent: job.memoryUsed != null && job.memoryReserved
-            ? Math.min(100, Math.round((job.memoryUsed / job.memoryReserved ) * 100))
-            : null,
-          gpuUsagePercent: job.gpupercent,
-          gpuUsagePercentPerGpu: job.gpupercent != null && job.gpuReserved
-            ? Math.round( job.gpupercent / ( job.gpuReserved > 0 ?  job.gpuReserved : 1))
-            : null,
-          runtime: job.runtime ?? 0,
-          walltimeReserved: job.walltime ?? 0,
-          cpuUsagePercent: job.cpupercent != null ? Math.round(job.cpupercent) : null,
-          cpuUsagePercentPerCpu: job.cpupercent != null && job.cpus
-            ? Math.round(job.cpupercent / job.cpus)
-            : null,
-          createdAt: job.createdAt ?? 0,
-          exitCode: job.exitStatus,
-          cpuTimeUsed: null,
-          gpuTimeUsed: null,
-          estimStartTime: null,
-          completedBy: null,
-          comment: null,
-          is_dependent: false, // Archived jobs don't have dependency info
-          canSeeOwner: true,
-        }))
-      : [];
-
-  // A job can be both live and archived - prefer the live one
-  const liveMyJobIds = new Set(liveMyJobsData?.data?.jobs?.map((job) => job.id) ?? []);
-  const uniqueArchivedJobs = archivedJobs.filter((job) => !liveMyJobIds.has(job.id));
-  // Only duplicates within the fetched windows are known, the rest can't be detected
-  const duplicateJobsCount = archivedJobs.length - uniqueArchivedJobs.length;
-
-  const allMyData: JobsListResponse | undefined = liveMyJobsData || archivedOnly
-    ? {
-        meta: {
-          ...liveMyJobsData?.meta,
-          totalCount:
-            (liveMyJobsData?.meta?.totalCount ?? 0) +
-            (archivedJobs.length > 0
-              ? (archivedData?.meta?.totalCount ?? 0) - duplicateJobsCount
-              : 0),
-          filterableStates: {
-            ...liveMyJobsData?.meta?.filterableStates,
-            ...(!archivedIsLoading && !archivedError && archivedData?.data?.jobs?.length
-              ? { Archived: "archived" }
-              : {}),
-          },
-        },
-        data: {
-          ...liveMyJobsData?.data,
-          jobs: mergeSortedJobs(
-            liveMyJobsData?.data?.jobs ?? [],
-            uniqueArchivedJobs,
-            myJobsSort,
-            myJobsOrder
-          ).slice((myJobsPage - 1) * jobsPageSize, myMergedFetchLimit),
-        },
-      }
-    : undefined;
+  // My jobs merged with archived jobs
+  const allMyData = mergeLiveAndArchived({
+    live: liveMyJobsData,
+    archived: archivedData,
+    archivedReady: !archivedIsLoading && !archivedError,
+    stateFilter: myStateFilter,
+    sort: myJobsSort,
+    order: myJobsOrder,
+    page: myJobsPage,
+    pageSize: jobsPageSize,
+    withoutLive: archivedOnly,
+  });
 
   const myMergedJobsData = showArchivedJobs ? allMyData : myJobsData;
+
+  // All jobs: admins can also search the whole archive - exact job ID or exact username
+  const {
+    data: allArchivedData,
+    isLoading: allArchivedIsLoading,
+    error: allArchivedError,
+  } = useArchivedJobs({
+    page: 1,
+    limit: allMergedFetchLimit,
+    sort: allJobsSort,
+    order: allJobsOrder,
+    // The archive is large - search only the last year unless the whole archive is asked for
+    range: allArchiveWholeDb ? null : "year",
+    search: allJobsSearchTerm || undefined,
+    searchMode: "exactJobOrUser",
+    enabled: activeTab === "all" && allArchiveSearchActive,
+  });
+
+  const allMergedJobsData = allArchiveSearchActive
+    ? mergeLiveAndArchived({
+        live: allJobsData,
+        archived: allArchivedData,
+        archivedReady: !allArchivedIsLoading && !allArchivedError,
+        stateFilter: allStateFilter,
+        sort: allJobsSort,
+        order: allJobsOrder,
+        page: allJobsPage,
+        pageSize: jobsPageSize,
+      })
+    : allJobsData;
+  const allJobsListLoading = allJobsLoading || (allArchiveSearchActive && allArchivedIsLoading);
+  const allJobsListError = allJobsError || (allArchiveSearchActive ? allArchivedError : null);
 
   // All Jobs handlers
   const handleAllJobsSort = (column: SortColumn) => {
@@ -331,7 +423,7 @@ export function JobsPage() {
 
   const handleAllStateFilterChange = (state: JobFilterableState) => {
     setAllStateFilter(state);
-    setMyJobsPage(1);
+    setAllJobsPage(1);
   };
 
   const handleAllJobsPageChange = (newPage: number) => {
@@ -436,8 +528,8 @@ export function JobsPage() {
     setMyJobsPage(1);
   };
 
-  const allJobsTotalPages = allJobsData?.meta?.totalCount
-    ? Math.ceil(allJobsData.meta.totalCount / jobsPageSize)
+  const allJobsTotalPages = allMergedJobsData?.meta?.totalCount
+    ? Math.ceil(allMergedJobsData.meta.totalCount / jobsPageSize)
     : 0;
 
   const waitingJobsTotalPages = waitingJobsData?.meta?.totalCount
@@ -536,35 +628,72 @@ export function JobsPage() {
           <JobsSearchBar
             searchQuery={allJobsSearch}
             onSearchChange={handleAllJobsSearchChange}
-            totalJobs={allJobsData?.meta?.totalCount || 0}
-            lastRunningCompletedBy={allJobsData?.meta?.lastRunningCompletedBy || null}
+            totalJobs={allMergedJobsData?.meta?.totalCount || 0}
+            lastRunningCompletedBy={allMergedJobsData?.meta?.lastRunningCompletedBy || null}
+            extraControls={
+              isAdmin && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={allSearchArchive}
+                  onClick={() => {
+                    setAllSearchArchive(!allSearchArchive);
+                    setAllJobsPage(1);
+                  }}
+                  title={t("jobsArchive.searchAlsoHint")}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-md border whitespace-nowrap transition-colors ${
+                    allSearchArchive
+                      ? "bg-primary-600 border-primary-600 text-white hover:bg-primary-700"
+                      : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50"
+                  }`}
+                >
+                  <Icon icon="mdi:archive-search-outline" className="h-4 w-4" />
+                  {t("jobsArchive.searchAlso")}
+                </button>
+                {allSearchArchive && (
+                  <select
+                    value={allArchiveWholeDb ? "all" : "year"}
+                    onChange={(e) => {
+                      setAllArchiveWholeDb(e.target.value === "all");
+                      setAllJobsPage(1);
+                    }}
+                    aria-label={t("jobsArchive.searchRange")}
+                    className="block py-2 pl-3 pr-8 border border-gray-300 rounded-md bg-white text-sm text-gray-700 focus:outline-none focus:ring-1 focus:ring-primary-500 focus:border-primary-500"
+                  >
+                    <option value="year">{t("jobsArchive.searchRangeYear")}</option>
+                    <option value="all">{t("jobsArchive.searchRangeAll")}</option>
+                  </select>
+                )}
+                </div>
+              )
+            }
           />
 
-          {allJobsLoading && (
+          {allJobsListLoading && (
             <div className="flex items-center justify-center py-12">
               <div className="text-gray-600">{t("common.loading")}</div>
             </div>
           )}
 
-          {allJobsError && (
+          {allJobsListError && (
             <div className="bg-red-50 border border-red-200 rounded-lg p-4">
               <div className="text-red-800">
                 {t("common.errorLoading")}{" "}
-                {allJobsError instanceof Error
-                  ? allJobsError.message
+                {allJobsListError instanceof Error
+                  ? allJobsListError.message
                   : t("common.unknownError")}
               </div>
             </div>
           )}
 
-          {allJobsData && allJobsData.data && (
+          {!allJobsListLoading && allMergedJobsData && allMergedJobsData.data && (
             <>
               <JobsTable
-                jobs={allJobsData.data.jobs}
+                jobs={allMergedJobsData.data.jobs}
                 sortColumn={allJobsSort}
                 sortDirection={allJobsOrder}
                 onSort={handleAllJobsSort}
-                filterableStates={allJobsData.meta?.filterableStates || null}
+                filterableStates={allMergedJobsData.meta?.filterableStates || null}
                 stateFilter={allStateFilter}
                 onStateFilterChange={handleAllStateFilterChange}
               />

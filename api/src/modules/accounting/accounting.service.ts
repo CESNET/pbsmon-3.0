@@ -66,7 +66,11 @@ const STATISTICS_TYPE_PARSERS = {
   getTypeParser: statisticsTypeParser,
 } as CustomTypesConfig;
 
-export type ArchivedJobsRange = '24h' | '48h' | 'week' | 'month';
+export type ArchivedJobsRange = '24h' | '48h' | 'week' | 'month' | 'year';
+
+// substring: search matches a substring of any text column (default)
+// exactJobOrUser: search matches the exact job ID or the exact username
+export type ArchivedJobsSearchMode = 'substring' | 'exactJobOrUser';
 
 export interface ArchivedJobsParams {
   page: number;
@@ -76,6 +80,7 @@ export interface ArchivedJobsParams {
   lastCount?: number;
   range?: ArchivedJobsRange;
   search?: string;
+  searchMode?: ArchivedJobsSearchMode;
   username?: string;
   job?: string;
   name?: string;
@@ -127,6 +132,7 @@ const ARCHIVE_RANGE_MS: Record<ArchivedJobsRange, number> = {
   '48h': 48 * 60 * 60 * 1000,
   week: 7 * 24 * 60 * 60 * 1000,
   month: 30 * 24 * 60 * 60 * 1000,
+  year: 365 * 24 * 60 * 60 * 1000,
 };
 
 @Injectable()
@@ -892,7 +898,14 @@ export class AccountingService implements OnModuleDestroy {
     // Case-insensitive substring search across text columns,
     // wildcards in the search term are matched literally
     const search = params.search?.trim();
-    if (search) {
+    if (search && params.searchMode === 'exactJobOrUser') {
+      // Exact match only, so plain indexes on job ID and username can be used
+      values.push(search);
+      const param = `$${values.length}`;
+      conditions.push(
+        `(p.acct_id_string = ${param} OR u.user_name = ${param})`,
+      );
+    } else if (search) {
       values.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
       const param = `$${values.length}`;
       conditions.push(
