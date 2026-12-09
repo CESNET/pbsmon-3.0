@@ -251,5 +251,23 @@ export function useStatisticsGraphDefinitions(
       description: t("statistics.clustersByJobCount.description"),
       fields: rankingFields(true),
     },
+    // Based on the current PBS data, which cannot be limited to clusters
+    ...(access?.clusters
+      ? []
+      : [
+          {
+            id: "queueNcpus",
+            title: t("statistics.queueNcpus.title"),
+            description: t("statistics.queueNcpus.description"),
+            fields: [
+              shapeField(["barVertical", "barHorizontal", "pie"]),
+              {
+                type: "checkbox",
+                name: "onlyAvailable",
+                label: t("statistics.onlyAvailableNodes"),
+              },
+            ],
+          } satisfies GraphDefinition,
+        ]),
   ];
 }

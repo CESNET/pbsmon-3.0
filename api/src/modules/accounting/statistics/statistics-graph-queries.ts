@@ -13,6 +13,7 @@ import {
   toDay,
   toNumber,
 } from './charts';
+import type { PbsData } from '@/modules/data-collection/types/pbs.types';
 
 /** Raw graph parameters as sent by the frontend form */
 export type StatisticsGraphParams = Record<string, unknown>;
@@ -62,8 +63,14 @@ export interface StatisticsGraphParamDefinition {
   description: string;
 }
 
+/** Tabular data of a statistics graph */
+export interface StatisticsGraphTable {
+  columns: string[];
+  rows: unknown[][];
+}
+
 /**
- * SQL query behind one statistics graph.
+ * SQL query (or PBS data source) behind one statistics graph.
  *
  * To add a graph, add an entry to STATISTICS_GRAPH_QUERIES keyed by the graph
  * id used in the frontend (useStatisticsGraphDefinitions.ts).
@@ -73,8 +80,17 @@ export interface StatisticsGraphQuery {
   title: string;
   /** Parameters accepted by the graph, listed by the graph list endpoint */
   params: StatisticsGraphParamDefinition[];
-  /** Parametrized SQL ($1, $2, ...) - never interpolate request values */
-  sql: string;
+  /**
+   * Parametrized SQL ($1, $2, ...) - never interpolate request values.
+   * Exactly one of `sql` and `pbs` must be set.
+   */
+  sql?: string;
+  /**
+   * Computes the data from the current PBS data (as collected by
+   * DataCollectionService) instead of an SQL query; gets what values()
+   * returned. `pbsData` is null when no PBS data has been collected yet.
+   */
+  pbs?: (pbsData: PbsData | null, values: unknown[]) => StatisticsGraphTable;
   /**
    * Validates the request parameters and returns the values bound to the
    * SQL placeholders, in order. Throws BadRequestException on invalid input
@@ -707,6 +723,99 @@ const CLUSTER_JOBS_FROM = `
   JOIN ci_acct_pbs_server s ON j.ci_acct_pbs_server_id = s.ci_acct_pbs_server_id
 `;
 
+// --- queue CPUs (current PBS data) --------------------------------------------
+
+const PARAM_ONLY_AVAILABLE: StatisticsGraphParamDefinition = {
+  name: 'onlyAvailable',
+  type: 'boolean',
+  required: false,
+  description: 'Count only nodes that are not down, offline or unknown',
+};
+
+/** PBS node states (in 'state' or 'state_aux') of nodes unable to run jobs */
+const UNAVAILABLE_NODE_STATE = /down|offline|unknown|unresolvable|maintenance/i;
+
+/**
+ * Rows of the queueNcpus graph: per queue (and PBS server) the number of
+ * nodes, the sum of their CPUs and the CPUs currently assigned to the
+ * queue's jobs, sorted by CPUs. `label` is the queue name, with the server
+ * appended when queues of the same name exist on several servers.
+ */
+export function queueNcpusTable(
+  pbsData: PbsData | null,
+  onlyAvailable: boolean,
+): StatisticsGraphTable {
+  type QueueRow = {
+    queue: string;
+    server: string;
+    nodes: number;
+    ncpus: number;
+    assigned: number;
+  };
+  const rows: QueueRow[] = [];
+
+  for (const [serverName, server] of Object.entries(pbsData?.servers ?? {})) {
+    const byQueue = new Map<string, QueueRow>();
+
+    for (const node of server.nodes?.items ?? []) {
+      const attrs = node.attributes;
+      if (
+        onlyAvailable &&
+        UNAVAILABLE_NODE_STATE.test(`${attrs.state ?? ''} ${attrs.state_aux ?? ''}`)
+      ) {
+        continue;
+      }
+      const queues = new Set(
+        [
+          ...(attrs['resources_available.queue_list'] ?? '').split(','),
+          attrs.queue ?? '',
+        ]
+          .map((q) => q.trim())
+          .filter(Boolean),
+      );
+      const ncpus = toNumber(attrs['resources_available.ncpus']);
+
+      for (const queue of queues) {
+        let row = byQueue.get(queue);
+        if (!row) {
+          row = { queue, server: serverName, nodes: 0, ncpus: 0, assigned: 0 };
+          byQueue.set(queue, row);
+        }
+        row.nodes += 1;
+        row.ncpus += ncpus;
+      }
+    }
+
+    for (const queue of server.queues?.items ?? []) {
+      const row = byQueue.get(queue.name);
+      if (row) {
+        row.assigned = toNumber(queue.attributes['resources_assigned.ncpus']);
+      }
+    }
+    rows.push(...byQueue.values());
+  }
+
+  const nameCount = new Map<string, number>();
+  for (const row of rows) {
+    nameCount.set(row.queue, (nameCount.get(row.queue) ?? 0) + 1);
+  }
+  rows.sort((a, b) => b.ncpus - a.ncpus || a.queue.localeCompare(b.queue));
+
+  return {
+    columns: ['label', 'queue', 'server', 'nodes', 'ncpus', 'assigned_ncpus'],
+    rows: rows.map((row) => [
+      (nameCount.get(row.queue) ?? 0) > 1
+        ? `${row.queue}@${row.server}`
+        : row.queue,
+      row.queue,
+      row.server,
+      row.nodes,
+      row.ncpus,
+      row.assigned,
+    ]),
+  };
+}
+
 // --- graph queries ------------------------------------------------------------
 
 export const STATISTICS_GRAPH_QUERIES: Record<string, StatisticsGraphQuery> = {
@@ -1141,6 +1250,43 @@ export const STATISTICS_GRAPH_QUERIES: Record<string, StatisticsGraphQuery> = {
     `,
     values: rankingValuesWithUser,
     chart: rankingChart('Clusters by number of jobs', 'name', 'jobs', 'Jobs'),
+  },
+
+  // Number of CPUs in each queue
+  // Current PBS data: sum of resources_available.ncpus of the nodes listing
+  // the queue in resources_available.queue_list (or in their 'queue'
+  // attribute), one row per queue. A node belonging to several queues counts
+  // in each of them. Params: onlyAvailable (skip down / offline nodes),
+  // shape ('barVertical' | 'barHorizontal' | 'pie').
+  queueNcpus: {
+    title: 'Number of CPUs in each queue',
+    params: [PARAM_ONLY_AVAILABLE, shapeParam(RANKING_SHAPES)],
+    values: (params, access) => {
+      // PBS nodes cannot be matched to the clusters (physical resources)
+      // the user is limited to
+      if (access.clusters) {
+        throw new ForbiddenException(
+          'Graph not available to users limited to clusters',
+        );
+      }
+      return [optionalBoolean(params, 'onlyAvailable')];
+    },
+    pbs: (pbsData, [onlyAvailable]) =>
+      queueNcpusTable(pbsData, onlyAvailable === true),
+    chart: (rows, params) => {
+      const chart = {
+        title: 'Number of CPUs in each queue',
+        subtitle: optionalBoolean(params, 'onlyAvailable')
+          ? 'Current state, available nodes only'
+          : 'Current state, all nodes',
+        labels: rows.map((row) => String(row.label)),
+        values: rows.map((row) => toNumber(row.ncpus)),
+      };
+      return selectChart(params, {
+        ...barCharts({ ...chart, valueLabel: 'CPUs', color: '#e8001c' }),
+        pie: () => pieChart({ ...chart, maxSlices: 15 }),
+      });
+    },
   },
 };
 

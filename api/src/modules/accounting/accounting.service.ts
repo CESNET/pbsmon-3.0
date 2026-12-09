@@ -797,7 +797,8 @@ export class AccountingService implements OnModuleDestroy {
 
   /**
    * Validates the params and runs the graph query in a read-only transaction
-   * with a statement timeout. Returns empty data if database is not available
+   * with a statement timeout. Returns empty data if database is not available.
+   * Graphs based on PBS data compute their data from the collected PBS data.
    */
   private async runStatisticsGraphQuery(
     graphId: string,
@@ -806,6 +807,15 @@ export class AccountingService implements OnModuleDestroy {
     access: StatisticsGraphAccess,
   ): Promise<{ columns: string[]; rows: unknown[][] }> {
     const values = graph.values(params, access);
+
+    if (graph.pbs) {
+      return graph.pbs(this.dataCollectionService.getPbsData(), values);
+    }
+    if (!graph.sql) {
+      throw new InternalServerErrorException(
+        `Statistics graph '${graphId}' has no data source`,
+      );
+    }
 
     if (!this.isDatabaseAvailable()) {
       this.logger.debug('runStatisticsGraphQuery() - database not available');

@@ -598,6 +598,7 @@ i18n.use(initReactI18next).init({
           },
           omitShortBar: "Omit the 0–10 s bar",
           groupAcademies: "All the Czech Academies together",
+          onlyAvailableNodes: "Only available nodes (not down or offline)",
           clusterUsage: {
             title: "Usage graphs of a specific cluster",
             description:
@@ -658,6 +659,11 @@ i18n.use(initReactI18next).init({
             title: "Clusters by number of jobs",
             description:
               "Number of jobs per cluster. Optionally enter a user nickname, select an organization (or all organizations), chart shape and time period.",
+          },
+          queueNcpus: {
+            title: "Number of CPUs in each queue",
+            description:
+              "Current state from PBS: the sum of CPUs of the nodes belonging to each queue. A node belonging to several queues is counted in each of them. The downloaded data also contain the number of nodes and the CPUs currently assigned to the queue's jobs.",
           },
         },
         personalView: {
@@ -1276,6 +1282,7 @@ i18n.use(initReactI18next).init({
           },
           omitShortBar: "Sloupeček 0–10 s nebude přítomen",
           groupAcademies: "Všechny AV ČR dohromady",
+          onlyAvailableNodes: "Pouze dostupné uzly (ne down ani offline)",
           clusterUsage: {
             title: "Grafy vytížení konkrétního clusteru",
             description:
@@ -1336,6 +1343,11 @@ i18n.use(initReactI18next).init({
             title: "Clustery podle počtu úloh",
             description:
               "Počet úloh podle clusterů. Volitelně zadejte přezdívku uživatele, vyberte organizaci (nebo všechny organizace), tvar grafu a časové období.",
+          },
+          queueNcpus: {
+            title: "Počet CPU v jednotlivých frontách",
+            description:
+              "Aktuální stav z PBS: součet CPU uzlů patřících do jednotlivých front. Uzel patřící do více front se započítá do každé z nich. Stažená data obsahují také počet uzlů a CPU aktuálně přidělená úlohám fronty.",
           },
         },
         personalView: {
